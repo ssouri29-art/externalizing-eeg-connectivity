@@ -1,196 +1,554 @@
 %% 03_bpaq_correlations_fdr.m
-% Brain-behavior correlation analysis for the five connectivity findings
-% surviving FWER correction in the primary CCN analysis.
+% Recomputes the 25 BPAQ correlations and plots the manuscript association
+% between left DLPFC-right IFJ beta1 connectivity and BPAQ Physical Aggression.
+% Participant-level data are not included in the public repository.
 %
-% Computes:
-% - 25 Pearson correlations (5 connections x BPAQ total + 4 subscales)
-% - uncorrected two-tailed p values
-% - Benjamini-Hochberg FDR-adjusted q values across all 25 tests
-% - 95% confidence intervals for r using Fisher's r-to-z transformation
-%
-% Participant-level data are NOT included in this repository.
-%
-% Tested with MATLAB R2022a.
+% Outputs:
+%   PNG - 600 dpi
+%   PDF - vector
+%   EPS - vector
 
-clear; clc;
+clear;
+clc;
+close all;
 
-%% ============================ USER SETTINGS ============================
 
-data_file     = "PATH_TO_ANALYSIS_TABLE.xlsx";
-output_folder = fullfile(pwd,"results");
-ci_level      = 0.95;
+%% =========================================================
+%% PATHS
+%% =========================================================
 
-% Column names expected in the analysis table.
-bpaq_vars = {'Physical_AG','Verbal_AG','Anger','Hostility','BPAQ'};
-connectivity_vars = { ...
-    'lAI_rAI', ...
-    'lIFJ_rIFJ', ...
-    'lDLPFC_rIFJ', ...
-    'lAI_rDLPFC', ...
-    'lAI_rRLPFC' ...
-    };
+script_path = mfilename('fullpath');
 
-group_var = 'group';
-
-if ~exist(output_folder,'dir')
-    mkdir(output_folder);
-end
-
-%% =============================== LOAD DATA ==============================
-
-dat = readtable(data_file,'VariableNamingRule','preserve');
-required_vars = [bpaq_vars connectivity_vars {group_var}];
-
-for k = 1:numel(required_vars)
-    if ~ismember(required_vars{k},dat.Properties.VariableNames)
-        error('Required variable "%s" was not found in the analysis table.',required_vars{k});
-    end
-end
-
-% Convert analysis columns to numeric when needed.
-for k = 1:numel(bpaq_vars)
-    dat.(bpaq_vars{k}) = to_numeric(dat.(bpaq_vars{k}),bpaq_vars{k});
-end
-for k = 1:numel(connectivity_vars)
-    dat.(connectivity_vars{k}) = to_numeric(dat.(connectivity_vars{k}),connectivity_vars{k});
-end
-
-%% ============================ 25 CORRELATIONS ===========================
-
-results = table();
-row = 1;
-
-for c = 1:numel(connectivity_vars)
-    for b = 1:numel(bpaq_vars)
-
-        x = dat.(bpaq_vars{b});
-        y = dat.(connectivity_vars{c});
-        keep = isfinite(x) & isfinite(y);
-        n_here = sum(keep);
-
-        if n_here < 4
-            error('Fewer than four complete observations for %s x %s.', ...
-                  connectivity_vars{c},bpaq_vars{b});
-        end
-
-        [r_val,p_val] = corr(x(keep),y(keep),'Type','Pearson','Rows','complete');
-        [r_lo,r_hi] = pearson_r_ci(r_val,n_here,ci_level);
-
-        results.Connectivity(row,1) = string(connectivity_vars{c});
-        results.BPAQ_Measure(row,1) = string(bpaq_vars{b});
-        results.r(row,1) = r_val;
-        results.CI95_Low(row,1) = r_lo;
-        results.CI95_High(row,1) = r_hi;
-        results.P_Raw(row,1) = p_val;
-        results.N(row,1) = n_here;
-        row = row+1;
-    end
-end
-
-% Benjamini-Hochberg FDR correction across all 25 tests.
-% Uses mafdr when available; otherwise uses an equivalent local BH routine.
-if exist('mafdr','file') == 2
-    results.Q_FDR = mafdr(results.P_Raw,'BHFDR',true);
+if isempty(script_path)
+    code_dir = pwd;
 else
-    results.Q_FDR = bh_adjust(results.P_Raw);
+    code_dir = fileparts(script_path);
+end
+repo_root = fileparts(code_dir);
+data_file = fullfile(repo_root,'data','analysis_table.xlsx');
+
+outdir = fullfile(repo_root,'results','figures');
+
+if ~exist(outdir,'dir')
+    mkdir(outdir);
 end
 
-results = sortrows(results,{'Q_FDR','P_Raw'},{'ascend','ascend'});
-
-fprintf('\n=== ALL 25 CORRELATIONS ===\n');
-disp(results);
-
-fprintf('\n=== FDR-SIGNIFICANT CORRELATIONS (q < .05) ===\n');
-disp(results(results.Q_FDR < .05,:));
-
-writetable(results,fullfile(output_folder,'bpaq_correlations_25_FDR_with_CI.xlsx'));
-save(fullfile(output_folder,'bpaq_correlations_25_FDR_with_CI.mat'), ...
-     'results','ci_level','-v7.3');
-
-%% ================== TARGET ASSOCIATION AND OPTIONAL FIGURE ==============
-
-x = dat.Physical_AG;
-y = dat.lDLPFC_rIFJ;
-group = categorical(dat.(group_var));
-
-keep = isfinite(x) & isfinite(y);
-x = x(keep); y = y(keep); group = group(keep);
-
-[r_target,p_target] = corr(x,y,'Type','Pearson');
-[r_target_lo,r_target_hi] = pearson_r_ci(r_target,numel(x),ci_level);
-
-idx_target = results.Connectivity == "lDLPFC_rIFJ" & ...
-             results.BPAQ_Measure == "Physical_AG";
-if nnz(idx_target) ~= 1
-    error('Could not uniquely identify the target correlation in the results table.');
+if ~isfile(data_file)
+    error('Could not find: %s',data_file);
 end
-q_target = results.Q_FDR(idx_target);
 
-fprintf('\nTarget association: Physical Aggression x lDLPFC-rIFJ\n');
-fprintf('r = %.5f | 95%% CI [%.5f, %.5f] | raw p = %.8f | FDR q = %.8f\n', ...
-        r_target,r_target_lo,r_target_hi,p_target,q_target);
 
-% Optional visualization. Group categories are used only for point display;
-% the reported correlation is calculated across the full sample.
-figure('Color','w'); hold on;
-gstr = string(group);
-g_high = strcmpi(gstr,'High-EXT') | strcmpi(gstr,'EXT');
-g_low  = strcmpi(gstr,'Low-EXT')  | strcmpi(gstr,'Ctrl');
+%% =========================================================
+%% LOAD DATA
+%% =========================================================
 
-scatter(x(g_high),y(g_high),60,'filled');
-scatter(x(g_low), y(g_low), 60,'filled');
+% Expected columns in analysis_table.xlsx:
+%   group, BPAQ, Physical_AG, Verbal_AG, Anger, Hostility,
+%   lDLPFC_rIFJ, lIFJ_rIFJ, lAI_rAI, lAI_rDLPFC, lAI_rRLPFC
 
-mdl = fitlm(x,y);
-xx = linspace(min(x),max(x),100)';
-[yhat,y_ci] = predict(mdl,xx);
-plot(xx,yhat,'LineWidth',1.8);
-fill([xx;flipud(xx)],[y_ci(:,1);flipud(y_ci(:,2))], ...
-     [0.7 0.7 0.7],'FaceAlpha',0.20,'EdgeColor','none');
+D = readtable(data_file);
 
-xlabel('Physical Aggression');
-ylabel('Left DLPFC–Right IFJ connectivity');
-legend({'High-EXT','Low-EXT'},'Location','best');
-box off;
 
-fig_file = fullfile(output_folder,'physical_aggression_lDLPFC_rIFJ.png');
-exportgraphics(gcf,fig_file,'Resolution',300);
+%% =========================================================
+%% VARIABLES
+%% =========================================================
 
-fprintf('\nDone. Results saved to: %s\n',output_folder);
+conn_names = { ...
+    'lDLPFC_rIFJ', ...
+    'lIFJ_rIFJ', ...
+    'lAI_rAI', ...
+    'lAI_rDLPFC', ...
+    'lAI_rRLPFC'};
 
-%% ============================= LOCAL FUNCTIONS ==========================
+bpaq_names = { ...
+    'BPAQ', ...
+    'Physical_AG', ...
+    'Verbal_AG', ...
+    'Anger', ...
+    'Hostility'};
 
-function x = to_numeric(x,var_name)
-    if isnumeric(x)
-        x = double(x);
+
+%% =========================================================
+%% RECOMPUTE ALL 25 CORRELATIONS
+%% =========================================================
+
+r_all  = zeros(25,1);
+p_all  = zeros(25,1);
+
+ci_lo = zeros(25,1);
+ci_hi = zeros(25,1);
+
+conn_col = cell(25,1);
+bpaq_col = cell(25,1);
+
+row = 0;
+
+for c = 1:numel(conn_names)
+
+    for b = 1:numel(bpaq_names)
+
+        row = row + 1;
+
+        x = D.(conn_names{c});
+        y = D.(bpaq_names{b});
+
+        ok = isfinite(x) & isfinite(y);
+
+        x = x(ok);
+        y = y(ok);
+
+        [r,p] = corr( ...
+            x, ...
+            y, ...
+            'Type','Pearson');
+
+        [lo,hi] = fisher_r_ci( ...
+            r, ...
+            numel(x), ...
+            0.95);
+
+        r_all(row) = r;
+        p_all(row) = p;
+
+        ci_lo(row) = lo;
+        ci_hi(row) = hi;
+
+        conn_col{row} = conn_names{c};
+        bpaq_col{row} = bpaq_names{b};
+
+    end
+
+end
+
+
+%% =========================================================
+%% BENJAMINI-HOCHBERG FDR
+%% =========================================================
+
+q_all = bh_fdr(p_all);
+
+
+%% =========================================================
+%% SAVE FULL CORRELATION RESULTS
+%% =========================================================
+
+Results = table( ...
+    string(conn_col), ...
+    string(bpaq_col), ...
+    r_all, ...
+    ci_lo, ...
+    ci_hi, ...
+    p_all, ...
+    q_all, ...
+    'VariableNames', { ...
+    'Connectivity', ...
+    'BPAQ_Measure', ...
+    'r', ...
+    'CI95_Low', ...
+    'CI95_High', ...
+    'Raw_p', ...
+    'FDR_q'});
+
+results_dir = fullfile(repo_root,'results');
+
+if ~exist(results_dir,'dir')
+    mkdir(results_dir);
+end
+
+writetable( ...
+    Results, ...
+    fullfile( ...
+    results_dir, ...
+    'correlation_results_25_FDR_recomputed.xlsx'));
+
+
+%% =========================================================
+%% SELECT MANUSCRIPT ASSOCIATION
+%% =========================================================
+
+x = D.lDLPFC_rIFJ;
+y = D.Physical_AG;
+
+valid = isfinite(x) & isfinite(y);
+
+x = x(valid);
+y = y(valid);
+
+
+%% =========================================================
+%% GROUP INFORMATION
+%% =========================================================
+
+if ismember('group',D.Properties.VariableNames)
+
+    group = string(D.group(valid));
+
+else
+
+    group = repmat("",sum(valid),1);
+
+end
+
+
+%% =========================================================
+%% GET CORRELATION STATISTICS
+%% =========================================================
+
+idx = find( ...
+    strcmp(conn_col,'lDLPFC_rIFJ') & ...
+    strcmp(bpaq_col,'Physical_AG'), ...
+    1);
+
+r  = r_all(idx);
+lo = ci_lo(idx);
+hi = ci_hi(idx);
+q  = q_all(idx);
+
+
+%% =========================================================
+%% OLS REGRESSION LINE
+%% =========================================================
+
+n = numel(x);
+
+X = [ones(n,1) x];
+
+beta = X \ y;
+
+xgrid = linspace( ...
+    min(x), ...
+    max(x), ...
+    200)';
+
+yhat = beta(1) + beta(2) * xgrid;
+
+
+%% =========================================================
+%% 95% CONFIDENCE BAND FOR MEAN FITTED RESPONSE
+%% =========================================================
+
+resid = y - X*beta;
+
+s2 = sum(resid.^2) / (n - 2);
+
+Sxx = sum((x - mean(x)).^2);
+
+se_mean = sqrt( ...
+    s2 * ...
+    ( ...
+        1/n + ...
+        (xgrid - mean(x)).^2 / Sxx ...
+    ));
+
+tcrit = tinv(0.975,n-2);
+
+ylo = yhat - tcrit * se_mean;
+
+yhi = yhat + tcrit * se_mean;
+
+
+%% =========================================================
+%% CREATE FIGURE
+%% =========================================================
+
+fig = figure( ...
+    'Color','w', ...
+    'Position',[100 100 800 620]);
+
+fig.Renderer = 'painters';
+
+ax = axes(fig);
+
+hold(ax,'on');
+
+
+%% =========================================================
+%% COLORS
+%% =========================================================
+
+% Very light pastel purple confidence band
+band_color = [0.94 0.91 0.97];
+
+% Pastel blue
+low_color = [0.55 0.74 0.92];
+
+% Pastel purple-pink
+high_color = [0.78 0.60 0.84];
+
+% Regression line
+line_color = [0.40 0.29 0.53];
+
+
+%% =========================================================
+%% REGRESSION CONFIDENCE BAND
+%% =========================================================
+
+% HandleVisibility='off' prevents the CI band from appearing
+% in the legend as "data1".
+
+patch( ...
+    ax, ...
+    [xgrid; flipud(xgrid)], ...
+    [ylo; flipud(yhi)], ...
+    band_color, ...
+    'EdgeColor','none', ...
+    'HandleVisibility','off');
+
+
+%% =========================================================
+%% REGRESSION LINE
+%% =========================================================
+
+% HandleVisibility='off' prevents the regression line
+% from appearing in the legend as "data2".
+
+plot( ...
+    ax, ...
+    xgrid, ...
+    yhat, ...
+    '-', ...
+    'Color',line_color, ...
+    'LineWidth',2.4, ...
+    'HandleVisibility','off');
+
+
+%% =========================================================
+%% GROUP IDENTIFICATION
+%% =========================================================
+
+is_low  = strcmpi(group,'Low-EXT');
+
+is_high = strcmpi(group,'High-EXT');
+
+is_other = ~is_low & ~is_high;
+
+
+%% =========================================================
+%% SCATTER POINTS
+%% =========================================================
+
+% Marker size increased from 44 to 70.
+
+hLow = scatter( ...
+    ax, ...
+    x(is_low), ...
+    y(is_low), ...
+    70, ...
+    low_color, ...
+    'filled', ...
+    'MarkerEdgeColor','white', ...
+    'LineWidth',0.7, ...
+    'DisplayName','Low-EXT');
+
+
+hHigh = scatter( ...
+    ax, ...
+    x(is_high), ...
+    y(is_high), ...
+    70, ...
+    high_color, ...
+    'filled', ...
+    'MarkerEdgeColor','white', ...
+    'LineWidth',0.7, ...
+    'DisplayName','High-EXT');
+
+
+%% =========================================================
+%% OPTIONAL UNIDENTIFIED PARTICIPANTS
+%% =========================================================
+
+if any(is_other)
+
+    scatter( ...
+        ax, ...
+        x(is_other), ...
+        y(is_other), ...
+        70, ...
+        [0.55 0.55 0.58], ...
+        'filled', ...
+        'MarkerEdgeColor','white', ...
+        'LineWidth',0.7, ...
+        'HandleVisibility','off');
+
+end
+
+
+%% =========================================================
+%% AXIS LABELS
+%% =========================================================
+
+xlabel( ...
+    ax, ...
+    'Left DLPFC-right IFJ beta1 connectivity', ...
+    'FontSize',12);
+
+
+ylabel( ...
+    ax, ...
+    'BPAQ Physical Aggression score', ...
+    'FontSize',12);
+
+
+%% =========================================================
+%% TITLE
+%% =========================================================
+
+title( ...
+    ax, ...
+    'Left DLPFC-right IFJ Beta1 Connectivity and BPAQ Physical Aggression', ...
+    'FontWeight','bold', ...
+    'FontSize',14);
+
+
+%% =========================================================
+%% AXIS STYLE
+%% =========================================================
+
+ax.Box = 'off';
+
+ax.FontSize = 11;
+
+ax.LineWidth = 0.9;
+
+grid(ax,'on');
+
+ax.GridAlpha = 0.12;
+
+
+%% =========================================================
+%% STATISTICAL ANNOTATION
+%% =========================================================
+
+if q < 0.001
+
+    qtxt = 'q < .001';
+
+else
+
+    qtxt = sprintf('q = %.3f',q);
+
+end
+
+
+ann = sprintf( ...
+    'r = %.2f, 95%% CI [%.2f, %.2f], %s', ...
+    r, ...
+    lo, ...
+    hi, ...
+    qtxt);
+
+
+text( ...
+    ax, ...
+    0.04, ...
+    0.95, ...
+    ann, ...
+    'Units','normalized', ...
+    'VerticalAlignment','top', ...
+    'FontSize',11, ...
+    'Color',[0.25 0.23 0.29]);
+
+
+%% =========================================================
+%% LEGEND
+%% =========================================================
+
+% Only the two participant groups appear in the legend.
+
+legend( ...
+    ax, ...
+    [hLow hHigh], ...
+    {'Low-EXT','High-EXT'}, ...
+    'Location','northeast', ...
+    'Box','off', ...
+    'FontSize',10.5);
+
+
+%% =========================================================
+%% EXPORT
+%% =========================================================
+
+basename = ...
+    'correlation_lDLPFC_rIFJ_BPAQ_PhysicalAggression';
+
+
+% High-resolution PNG
+exportgraphics( ...
+    fig, ...
+    fullfile(outdir,[basename '.png']), ...
+    'Resolution',600);
+
+
+% Vector PDF
+exportgraphics( ...
+    fig, ...
+    fullfile(outdir,[basename '.pdf']), ...
+    'ContentType','vector');
+
+
+% Vector EPS
+print( ...
+    fig, ...
+    fullfile(outdir,[basename '.eps']), ...
+    '-depsc', ...
+    '-painters');
+
+
+fprintf('\nCorrelation plot saved successfully.\n');
+fprintf('Output folder:\n%s\n\n',outdir);
+
+
+%% =========================================================
+%% LOCAL FUNCTIONS
+%% =========================================================
+
+function [lo,hi] = fisher_r_ci(r,n,level)
+
+    if n <= 3 || abs(r) >= 1
+
+        lo = NaN;
+        hi = NaN;
+
         return;
-    end
-    x = str2double(string(x));
-    if any(~isfinite(x))
-        error('Variable "%s" contains missing or nonnumeric values.',var_name);
-    end
-end
 
-function [r_low,r_high] = pearson_r_ci(r,n,ci_level)
-    if n <= 3
-        r_low = NaN; r_high = NaN;
-        return;
     end
-    r = max(min(r,1-eps),-1+eps);
+
     z = atanh(r);
-    se_z = 1/sqrt(n-3);
-    zcrit = norminv(1-(1-ci_level)/2);
-    r_low  = tanh(z-zcrit*se_z);
-    r_high = tanh(z+zcrit*se_z);
+
+    se = 1 / sqrt(n-3);
+
+    alpha = 1-level;
+
+    zcrit = ...
+        -sqrt(2) * erfcinv(2*(1-alpha/2));
+
+    lo = tanh(z - zcrit*se);
+
+    hi = tanh(z + zcrit*se);
+
 end
 
-function q = bh_adjust(p)
-% Standard Benjamini-Hochberg adjusted p values.
+
+function q = bh_fdr(p)
+
+    % Standard Benjamini-Hochberg adjusted p-values
+
     p = p(:);
+
     m = numel(p);
-    [p_sorted,order] = sort(p,'ascend');
-    q_sorted = p_sorted .* m ./ (1:m)';
-    q_sorted = flipud(cummin(flipud(q_sorted)));
-    q_sorted = min(q_sorted,1);
-    q = nan(size(p));
-    q(order) = q_sorted;
+
+    [ps,ord] = sort(p);
+
+    qs = ps .* m ./ (1:m)';
+
+    qs = flipud( ...
+        cummin( ...
+            flipud(qs)));
+
+    qs = min(qs,1);
+
+    q = zeros(m,1);
+
+    q(ord) = qs;
+
 end
